@@ -1,12 +1,9 @@
 // ==UserScript==
 // @name         Amazon Listing Blocker
 // @namespace    http://tampermonkey.net/
-// @version      1.0
-// @description  Add a block button to Amazon product pages to hide unwanted listings
+// @version      1.1
+// @description  Block Amazon products by ASIN; hide them on all pages and add a block button on product pages.
 // @author       You
-// @match        https://www.amazon.com/dp/*
-// @match        https://www.amazon.com/product/*
-// @match        https://www.amazon.com/gp/product/*
 // @match        https://www.amazon.com/*
 // @grant        none
 // ==/UserScript==
@@ -15,8 +12,7 @@
     'use strict';
 
     const STORAGE_KEY = 'amazon-blocked-asins';
-    const BLOCK_BUTTON_ID = 'amazon-block-btn';
-    const UNBLOCK_BUTTON_ID = 'amazon-unblock-btn';
+    const ASIN_ATTR = 'data-asin';
 
     function getBlockedASINs() {
         try {
@@ -26,7 +22,11 @@
         }
     }
 
-    function addBlockedASIN(asin) {
+    function isBlocked(asin) {
+        return getBlockedASINs().includes(asin);
+    }
+
+    function addASIN(asin) {
         const list = getBlockedASINs();
         if (!list.includes(asin)) {
             list.push(asin);
@@ -34,139 +34,100 @@
         }
     }
 
-    function removeBlockedASIN(asin) {
+    function removeASIN(asin) {
         const list = getBlockedASINs();
-        const filtered = list.filter(a => a !== asin);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+        const newList = list.filter(a => a !== asin);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(newList));
     }
 
-    function isBlocked(asin) {
-        return getBlockedASINs().includes(asin);
-    }
-
-    function hideProduct(productElement) {
-        if (productElement) {
-            productElement.style.display = 'none';
-        }
-    }
-
-    function findASINFromURL() {
-        const url = window.location.href;
-        // Amazon ASIN is usually 10 alphanumeric characters; try common patterns
-        const m = url.match(/\/([A-Z0-9]{10})(?:[/?]|$)/);
+    function extractASIN() {
+        const m = location.href.match(/\/([A-Z0-9]{10})(?:[/?]|$)/);
         if (m) return m[1];
-        // Also check meta tag
-        const metaASIN = document.querySelector('meta[itemprop="productID"]');
-        if (metaASIN) {
-            const content = metaASIN.getAttribute('content');
-            if (content) {
-                const m2 = content.match(/([A-Z0-9]{10})/);
-                if (m2) return m2[1];
-            }
+        const meta = document.querySelector('meta[itemprop="productID"]');
+        if (meta) {
+            const m2 = meta.content.match(/([A-Z0-9]{10})/);
+            if (m2) return m2[1];
         }
-        // Look for data-asin on common elements
-        const productDiv = document.querySelector('[data-asin]') || document.querySelector('.product') || document.querySelector('[data-component-type="s-product-result"]');
+        const productDiv = document.querySelector(`[${ASIN_ATTR}]`);
         if (productDiv) {
-            const asin = productDiv.getAttribute('data-asin');
-            if (asin) return asin;
+            return productDiv.getAttribute(ASIN_ATTR);
         }
         return null;
     }
 
-    function createBlockButton(onClick) {
-        const btn = document.createElement('button');
-        btn.id = BLOCK_BUTTON_ID;
-        btn.textContent = '🚫 Block Listing';
-        Object.assign(btn.style, {
-            marginLeft: '10px',
-            padding: '6px 12px',
-            background: '#ffd700',
-            border: '1px solid #ccc',
-            borderRadius: '4px',
-            cursor: 'pointer',
-            fontSize: '14px'
-        });
-        btn.addEventListener('click', onClick);
-        return btn;
-    }
-
-    function createUnblockButton(onClick) {
-        const btn = document.createElement('button');
-        btn.id = UNBLOCK_BUTTON_ID;
-        btn.textContent = '✅ Unblock Listing';
-        Object.assign(btn.style, {
-            marginLeft: '10px',
-            padding: '6px 12px',
-            background: '#e0ffe0',
-            border: '1px solid #ccc',
-            borderRadius: '4px',
-            cursor: 'pointer',
-            fontSize: '14px'
-        });
-        btn.addEventListener('click', onClick);
-        return btn;
-    }
-
-    function showInfo(message) {
-        const info = document.createElement('div');
-        info.textContent = message;
-        info.style.cssText = 'position:fixed;top:10px;left:10px;background:#fff;border:1px solid #ccc;padding:5px;z-index:9999;font-size:12px;';
-        document.body.appendChild(info);
-        setTimeout(() => info.remove(), 3000);
-    }
-
-    function main() {
-        const asin = findASINFromURL();
-        if (!asin) return; // Not a product page
-
-        if (isBlocked(asin)) {
-            hideProduct(document.body); // simplest: hide entire page for blocked product
-            showInfo(`This product (${asin}) is blocked. Redirecting to Amazon homepage...`);
-            setTimeout(() => location.href = 'https://www.amazon.com', 2000);
-            return;
-        }
-
-        // Find a place to inject the block button; target near product title
-        const titleSelectors = [
-            '#productTitle',
-            '.product-title',
-            '.a-size-large',
-            '[data-automation-id="product-title"]'
-        ];
-        let titleEl = null;
-        for (const sel of titleSelectors) {
-            titleEl = document.querySelector(sel);
-            if (titleEl) break;
-        }
-
-        if (titleEl) {
-            const existingBtn = document.getElementById(BLOCK_BUTTON_ID);
-            if (!existingBtn) {
-                const btn = createBlockButton(() => {
-                    if (confirm(`Block product ASIN ${asin}? This will hide it on all pages.`)) {
-                        addBlockedASIN(asin);
-                        showInfo(`Blocked ${asin}. Reloading...`);
-                        location.reload();
-                    }
-                });
-                titleEl.parentElement.insertBefore(btn, titleEl.nextSibling);
+    function hideBlockedProducts() {
+        const blockedSet = new Set(getBlockedASINs());
+        const products = document.querySelectorAll(`[${ASIN_ATTR}]`);
+        products.forEach(el => {
+            const asin = el.getAttribute(ASIN_ATTR);
+            if (asin && blockedSet.has(asin)) {
+                let container = el.closest('[data-component-type="s-product-result"], .s-result-item, .product, .a-section');
+                if (container) {
+                    container.style.display = 'none';
+                } else {
+                    el.style.display = 'none';
+                }
             }
-        } else {
-            // Fallback: inject into body with fixed position
-            const btn = createBlockButton(() => {
-                if (confirm(`Block product ASIN ${asin}?`)) {
-                    addBlockedASIN(asin);
-                    showInfo(`Blocked ${asin}.`);
+        });
+    }
+
+    function createButton(text, onClick, extraStyles = {}) {
+        const btn = document.createElement('button');
+        btn.textContent = text;
+        const styles = {
+            marginLeft: '8px',
+            padding: '4px 10px',
+            fontSize: '12px',
+            border: '1px solid #888',
+            borderRadius: '3px',
+            cursor: 'pointer',
+            background: '#f0f0f0'
+        };
+        Object.assign(styles, extraStyles);
+        Object.assign(btn.style, styles);
+        btn.addEventListener('click', onClick);
+        return btn;
+    }
+
+    function injectBlockButton(asin, blocked) {
+        if (document.getElementById('amazon-block-controls')) return;
+        const titleEl = document.querySelector('#productTitle, .product-title, .a-size-large');
+        if (!titleEl) return;
+        const container = document.createElement('span');
+        container.id = 'amazon-block-controls';
+        container.style.marginLeft = '10px';
+        if (blocked) {
+            const btn = createButton('Unblock', () => {
+                if (confirm(`Unblock ${asin}?`)) {
+                    removeASIN(asin);
                     location.reload();
                 }
-            });
-            btn.style.position = 'fixed';
-            btn.style.top = '10px';
-            btn.style.right = '10px';
-            document.body.appendChild(btn);
+            }, { background: '#e0ffe0', borderColor: '#8f8' });
+            container.appendChild(btn);
+        } else {
+            const btn = createButton('Block', () => {
+                if (confirm(`Block ${asin}?`)) {
+                    addASIN(asin);
+                    hideBlockedProducts();
+                }
+            }, { background: '#ffd700', borderColor: '#fc0' });
+            container.appendChild(btn);
+        }
+        titleEl.parentElement.insertBefore(container, titleEl.nextSibling);
+    }
+
+    function init() {
+        hideBlockedProducts();
+        const asin = extractASIN();
+        if (asin) {
+            const blocked = isBlocked(asin);
+            injectBlockButton(asin, blocked);
         }
     }
 
-    // Run after a short delay to let page load
-    setTimeout(main, 1000);
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => setTimeout(init, 500));
+    } else {
+        setTimeout(init, 500);
+    }
 })();
